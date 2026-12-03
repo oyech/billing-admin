@@ -3,6 +3,7 @@ import { inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { catchError, throwError } from 'rxjs';
 import { AuthService } from '../services/auth.service';
+import { environment } from '../../../environments/environment';
 
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const authService = inject(AuthService);
@@ -10,7 +11,14 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const token = authService.getToken();
 
   let clonedReq = req;
-  if (token) {
+  if (req.url.startsWith(environment.supabaseUrl)) {
+    clonedReq = req.clone({
+      setHeaders: {
+        apikey: environment.supabaseAnonKey,
+        Authorization: `Bearer ${environment.supabaseAnonKey}`
+      }
+    });
+  } else if (token) {
     clonedReq = req.clone({
       setHeaders: {
         Authorization: `Bearer ${token}`

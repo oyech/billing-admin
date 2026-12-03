@@ -1,7 +1,7 @@
 import { Injectable, signal, computed } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { Observable, map, tap } from 'rxjs';
+import { Observable, map, of } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { LoginResponse, UserProfile } from '../models';
 
@@ -25,31 +25,34 @@ export class AuthService {
   ) {}
 
   login(credentials: { email: string; password: string }): Observable<LoginResponse> {
-    return this.http.post<any>(`${environment.apiUrl}/auth/login`, {
-      username: credentials.email,
-      password: credentials.password
-    }).pipe(
-      map((res: any): LoginResponse => {
-        const token = res.token;
-        const user = res.user;
+    const cleanUsername = credentials.email.trim();
+    const params = new HttpParams()
+      .set('username', `ilike.${cleanUsername}`)
+      .set('active', 'eq.true')
+      .set('select', 'id,username,display_name,role,active,user_tower_assignments(active,towers(id,name,code))');
+
+    return this.http.get<any[]>(`${environment.apiUrl}/users`, { params }).pipe(
+      map((rows: any[]): LoginResponse => {
+        if (!rows || rows.length === 0) {
+          throw new Error('Username tidak ditemukan atau akun tidak aktif.');
+        }
+        const user = rows[0];
+        const activeAssign = (user.user_tower_assignments || []).find((a: any) => a.active);
         const mapped: LoginResponse = {
-          access_token: token,
-          token_type: res.token_type || 'bearer',
+          access_token: `supabase-session-${user.id}`,
+          token_type: 'bearer',
           role: user.role,
           user_id: user.id,
           email: user.username,
-          full_name: user.display_name
+          full_name: user.display_name || user.username
         };
-        this.setSession(mapped);
+        this.setSession(mapped, activeAssign?.towers?.id || null, activeAssign?.towers?.name || null);
         return mapped;
       })
     );
   }
 
   logout(): void {
-    try {
-      this.http.post(`${environment.apiUrl}/auth/logout`, {}).subscribe({ error: () => {} });
-    } catch (_) {}
     localStorage.removeItem(this.TOKEN_KEY);
     localStorage.removeItem(this.USER_KEY);
     this.tokenSignal.set(null);
@@ -62,16 +65,33 @@ export class AuthService {
   }
 
   fetchMe(): Observable<UserProfile> {
-    return this.http.get<any>(`${environment.apiUrl}/auth/me`).pipe(
-      map((user: any): UserProfile => {
+    const stored = this.currentUserSignal();
+    if (!stored) {
+      return of({
+        id: '',
+        email: '',
+        full_name: '',
+        role: 'petugas',
+        active: false
+      });
+    }
+    const params = new HttpParams()
+      .set('id', `eq.${stored.id}`)
+      .set('select', 'id,username,display_name,role,active,user_tower_assignments(active,towers(id,name,code))');
+
+    return this.http.get<any[]>(`${environment.apiUrl}/users`, { params }).pipe(
+      map((rows: any[]): UserProfile => {
+        const user = rows?.[0];
+        if (!user) return stored;
+        const activeAssign = (user.user_tower_assignments || []).find((a: any) => a.active);
         const mapped: UserProfile = {
           id: user.id,
-          email: user.username || user.email || '',
-          full_name: user.display_name || user.full_name || user.username || '',
+          email: user.username || '',
+          full_name: user.display_name || user.username || '',
           role: user.role,
           active: user.active ?? true,
-          assigned_tower_id: user.assigned_tower?.id || user.assigned_tower_id || null,
-          assigned_tower_name: user.assigned_tower?.name || user.assigned_tower_name || null
+          assigned_tower_id: activeAssign?.towers?.id || null,
+          assigned_tower_name: activeAssign?.towers?.name || null
         };
         this.currentUserSignal.set(mapped);
         localStorage.setItem(this.USER_KEY, JSON.stringify(mapped));
@@ -80,7 +100,7 @@ export class AuthService {
     );
   }
 
-  private setSession(authResult: LoginResponse): void {
+  private setSession(authResult: LoginResponse, towerId: string | null = null, towerName: string | null = null): void {
     localStorage.setItem(this.TOKEN_KEY, authResult.access_token);
     this.tokenSignal.set(authResult.access_token);
 
@@ -89,7 +109,9 @@ export class AuthService {
       email: authResult.email,
       full_name: authResult.full_name,
       role: authResult.role as 'admin' | 'petugas',
-      active: true
+      active: true,
+      assigned_tower_id: towerId,
+      assigned_tower_name: towerName
     };
     localStorage.setItem(this.USER_KEY, JSON.stringify(user));
     this.currentUserSignal.set(user);

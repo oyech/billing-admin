@@ -47,6 +47,7 @@ export interface MeterReading {
   meter_number: string;
   unit_number: string;
   tower_name?: string;
+  tower_code?: string;
   floor?: string;
   meter_type: 'electricity' | 'water' | string;
   multiplier: number;
@@ -60,6 +61,7 @@ export interface MeterReading {
   sync_status: string;
   notes?: string | null;
   officer_name?: string | null;
+  recorded_by?: string | null;
   user_id?: string | null;
   photo_filename?: string | null;
   photo_url?: string | null;

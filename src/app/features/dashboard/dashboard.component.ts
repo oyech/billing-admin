@@ -74,10 +74,6 @@ import {
                 <span class="btn-icon">👥</span>
                 <span>Akun &amp; Petugas</span>
               </button>
-              <a href="http://localhost:8000/download/apk" target="_blank" class="btn btn-ghost" download title="Unduh Berkas Aplikasi Android">
-                <span class="btn-icon">📲</span>
-                <span>Download APK</span>
-              </a>
             </div>
 
             <!-- Subtle soft-red outline/ghost button for Tutup Periode -->
@@ -112,7 +108,7 @@ import {
           @for (ts of towerSummaries(); track ts.name) {
             <div
               class="tower-card"
-              [class.active]="selectedTower === ts.name"
+              [class.active]="selectedTower() === ts.name"
               (click)="filterByTower(ts.name)"
             >
               <div class="tc-header">
@@ -140,7 +136,7 @@ import {
             <div class="ctrl-item">
               <label class="ctrl-label" for="period-select">Periode:</label>
               <div class="ctrl-select-group">
-                <select id="period-select" class="form-select-unified" [(ngModel)]="selectedPeriodId" (change)="onPeriodChange()">
+                <select id="period-select" class="form-select-unified" [ngModel]="selectedPeriodId()" (ngModelChange)="onPeriodChange($event)">
                   @if (periods().length === 0) {
                     <option value="" disabled selected>Memuat periode...</option>
                   }
@@ -159,7 +155,7 @@ import {
             <!-- Tower Filter -->
             <div class="ctrl-item">
               <label class="ctrl-label" for="tower-select">Tower:</label>
-              <select id="tower-select" class="form-select-unified" [(ngModel)]="selectedTower" (change)="applyFilters()">
+              <select id="tower-select" class="form-select-unified" [ngModel]="selectedTower()" (ngModelChange)="selectedTower.set($event); applyFilters()">
                 <option value="all">Semua Tower (A - F)</option>
                 <option value="Tower A">Tower A</option>
                 <option value="Tower B">Tower B</option>
@@ -173,7 +169,7 @@ import {
             <!-- Meter Type Filter -->
             <div class="ctrl-item">
               <label class="ctrl-label" for="meter-type-select">Jenis Meter:</label>
-              <select id="meter-type-select" class="form-select-unified" [(ngModel)]="selectedMeterType" (change)="applyFilters()">
+              <select id="meter-type-select" class="form-select-unified" [ngModel]="selectedMeterType()" (ngModelChange)="selectedMeterType.set($event); applyFilters()">
                 <option value="all">Semua Jenis</option>
                 <option value="electricity">Listrik (kWh)</option>
                 <option value="water">Air (m³)</option>
@@ -187,8 +183,8 @@ import {
                 <input
                   type="text"
                   class="form-input-unified"
-                  [(ngModel)]="searchQuery"
-                  (input)="applyFilters()"
+                  [ngModel]="searchQuery()"
+                  (ngModelChange)="searchQuery.set($event); applyFilters()"
                   placeholder="Cari unit (mis: A-0101, STF-GF)..."
                 />
               </div>
@@ -274,7 +270,7 @@ import {
                           {{ r.usage !== null ? (r.usage | number:'1.1-2') : '-' }}
                         </span>
                       </td>
-                      <td><span class="officer-name">{{ r.officer_name || '-' }}</span></td>
+                      <td><span class="officer-name">{{ r.officer_name || r.recorded_by || r.user_id || '-' }}</span></td>
                       <td class="date-col">{{ r.reading_timestamp ? (r.reading_timestamp | date:'dd/MM/yy HH:mm') : '-' }}</td>
                       <td>
                         <span class="badge" [ngClass]="getStatusBadgeClass(r.verification_status)">
@@ -362,7 +358,7 @@ import {
               <div class="photo-meta">
                 <p><strong>Stand Tercatat:</strong> {{ selectedReading()?.meter_value }} {{ selectedReading()?.unit_of_measure }}</p>
                 <p><strong>Waktu Foto:</strong> {{ selectedReading()?.reading_timestamp | date:'dd MMM yyyy, HH:mm:ss' }}</p>
-                <p><strong>Petugas:</strong> {{ selectedReading()?.officer_name || selectedReading()?.user_id || 'Petugas Lapangan' }}</p>
+                <p><strong>Petugas:</strong> {{ selectedReading()?.officer_name || selectedReading()?.recorded_by || selectedReading()?.user_id || 'Petugas Lapangan' }}</p>
               </div>
             </div>
             <div class="modal-footer">
@@ -1324,12 +1320,15 @@ export class DashboardComponent implements OnInit {
   users = signal<UserProfile[]>([]);
 
   // Filter Signals
-  selectedPeriodId = '';
-  selectedTower = 'all';
-  selectedMeterType = 'all';
-  searchQuery = '';
+  selectedPeriodId = signal('');
+  selectedTower = signal('all');
+  selectedMeterType = signal('all');
+  searchQuery = signal('');
   currentPage = signal(1);
   pageSize = 50;
+
+  // Cache lokal untuk switching periode super instan
+  private readingsCache = new Map<string, MeterReading[]>();
 
   // Active Modals: null | 'photo' | 'edit' | 'new-period' | 'manage-periods' | 'close-period' | 'backup' | 'users'
   activeModal = signal<string | null>(null);
@@ -1379,20 +1378,33 @@ export class DashboardComponent implements OnInit {
   // Filtered readings
   filteredReadings = computed(() => {
     let list = this.readings();
-    const tw = this.selectedTower;
-    const mt = this.selectedMeterType;
-    const q = this.searchQuery.trim().toLowerCase();
+    const tw = this.selectedTower();
+    const mt = this.selectedMeterType();
+    const q = this.searchQuery().trim().toLowerCase();
 
     if (tw !== 'all') {
-      list = list.filter(r => (r.tower_name || '').toUpperCase().includes(tw.toUpperCase()));
+      list = list.filter(r =>
+        (r.tower_name || '').toUpperCase().includes(tw.toUpperCase()) ||
+        (r.tower_code || '').toUpperCase().includes(tw.toUpperCase())
+      );
     }
     if (mt !== 'all') {
-      list = list.filter(r => (r.meter_type || '').toLowerCase().includes(mt.toLowerCase()));
+      list = list.filter(r => {
+        const type = (r.meter_type || '').toLowerCase();
+        if (mt === 'electricity') {
+          return type.includes('elect') || type.includes('listrik');
+        }
+        if (mt === 'water') {
+          return type.includes('water') || type.includes('air');
+        }
+        return type.includes(mt.toLowerCase());
+      });
     }
     if (q) {
       list = list.filter(r =>
         (r.unit_number || '').toLowerCase().includes(q) ||
-        (r.meter_number || '').toLowerCase().includes(q)
+        (r.meter_number || '').toLowerCase().includes(q) ||
+        (r.user_id || '').toLowerCase().includes(q)
       );
     }
     return list;
@@ -1405,14 +1417,27 @@ export class DashboardComponent implements OnInit {
     return this.filteredReadings().slice(start, start + this.pageSize);
   });
 
-  currentPeriod = computed(() => this.periods().find(p => p.id === this.selectedPeriodId) || null);
+  currentPeriod = computed(() => this.periods().find(p => p.id === this.selectedPeriodId()) || null);
   activePeriods = computed(() => this.periods().filter(p => p.status === 'open' || p.status === 'active' || p.status === 'draft'));
 
   constructor() {}
 
+  private autoRefreshTimer: any;
+
   ngOnInit(): void {
     this.checkHealth();
     this.loadInitialData();
+    this.autoRefreshTimer = setInterval(() => {
+      if (this.selectedPeriodId() && !this.isLoading()) {
+        this.loadReadings();
+      }
+    }, 15000);
+  }
+
+  ngOnDestroy(): void {
+    if (this.autoRefreshTimer) {
+      clearInterval(this.autoRefreshTimer);
+    }
   }
 
   checkHealth(): void {
@@ -1440,7 +1465,7 @@ export class DashboardComponent implements OnInit {
           const active = pList.find(p => (p.status === 'open' || p.status === 'active') && (p.readings_count || 0) > 0)
                       || pList.find(p => p.status === 'open' || p.status === 'active')
                       || pList[0];
-          this.selectedPeriodId = active.id;
+          this.selectedPeriodId.set(active.id);
           const openPeriod = pList.find(p => p.status === 'open' || p.status === 'active');
           this.periodToCloseId = openPeriod ? openPeriod.id : active.id;
           this.loadReadings();
@@ -1453,14 +1478,23 @@ export class DashboardComponent implements OnInit {
   }
 
   loadReadings(): void {
-    if (!this.selectedPeriodId) return;
-    this.isLoading.set(true);
+    const pid = this.selectedPeriodId();
+    if (!pid) return;
+
+    // Cache hit: langsung tampilkan data tanpa delay/flicker
+    if (this.readingsCache.has(pid)) {
+      this.readings.set(this.readingsCache.get(pid)!);
+      this.currentPage.set(1);
+    } else {
+      this.isLoading.set(true);
+    }
 
     this.api.getReadings({
-      period_id: this.selectedPeriodId,
+      period_id: pid,
       limit: 10000
     }).subscribe({
       next: (data) => {
+        this.readingsCache.set(pid, data);
         this.readings.set(data);
         this.currentPage.set(1);
         this.isLoading.set(false);
@@ -1471,7 +1505,10 @@ export class DashboardComponent implements OnInit {
     });
   }
 
-  onPeriodChange(): void {
+  onPeriodChange(newPeriodId?: string): void {
+    if (newPeriodId) {
+      this.selectedPeriodId.set(newPeriodId);
+    }
     this.loadReadings();
   }
 
@@ -1480,7 +1517,11 @@ export class DashboardComponent implements OnInit {
   }
 
   filterByTower(towerName: string): void {
-    this.selectedTower = towerName;
+    if (this.selectedTower() === towerName) {
+      this.selectedTower.set('all'); // Toggle deselect
+    } else {
+      this.selectedTower.set(towerName);
+    }
     this.applyFilters();
   }
 
@@ -1602,8 +1643,9 @@ export class DashboardComponent implements OnInit {
         this.isSaving.set(false);
         this.closeModal();
         this.periods.update(list => [p, ...list]);
-        this.selectedPeriodId = p.id;
+        this.selectedPeriodId.set(p.id);
         this.periodToCloseId = p.id;
+        this.readingsCache.clear();
         this.loadReadings();
         alert(`Periode ${p.period_month} berhasil dibuka!`);
       },
@@ -1634,8 +1676,9 @@ export class DashboardComponent implements OnInit {
   }
 
   deleteSelectedPeriod(): void {
-    if (!this.selectedPeriodId) return;
-    this.deletePeriod(this.selectedPeriodId);
+    const pid = this.selectedPeriodId();
+    if (!pid) return;
+    this.deletePeriod(pid);
   }
 
   deletePeriod(periodId: string): void {
@@ -1643,6 +1686,7 @@ export class DashboardComponent implements OnInit {
 
     this.api.deletePeriod(periodId).subscribe({
       next: () => {
+        this.readingsCache.delete(periodId);
         alert('Periode berhasil dihapus.');
         this.loadInitialData();
       },
@@ -1676,13 +1720,14 @@ export class DashboardComponent implements OnInit {
 
   downloadPdf(): void {
     this.isExporting.set(true);
-    this.api.downloadPdf(this.selectedPeriodId, this.selectedTower).subscribe({
+    const pid = this.selectedPeriodId();
+    this.api.downloadPdf(pid, this.selectedTower()).subscribe({
       next: (blob) => {
         this.isExporting.set(false);
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `Laporan_Meter_${this.selectedTower}_${this.selectedPeriodId}.pdf`;
+        a.download = `Laporan_Meter_${this.selectedTower()}_${pid}.pdf`;
         a.click();
         window.URL.revokeObjectURL(url);
       },
@@ -1695,13 +1740,14 @@ export class DashboardComponent implements OnInit {
 
   downloadExcel(): void {
     this.isExporting.set(true);
-    this.api.downloadExcel(this.selectedPeriodId, this.selectedTower).subscribe({
+    const pid = this.selectedPeriodId();
+    this.api.downloadExcel(pid, this.selectedTower()).subscribe({
       next: (blob) => {
         this.isExporting.set(false);
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `Rekap_Meter_${this.selectedTower}_${this.selectedPeriodId}.xlsx`;
+        a.download = `Rekap_Meter_${this.selectedTower()}_${pid}.xlsx`;
         a.click();
         window.URL.revokeObjectURL(url);
       },
